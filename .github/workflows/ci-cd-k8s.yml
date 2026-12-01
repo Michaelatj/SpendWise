@@ -1,0 +1,146 @@
+name: CI/CD SpendWise ke Kubernetes
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  REGISTRY_USER: michaelandreastj
+  K8S_NAMESPACE: spendwise
+
+jobs:
+  # ---------- CI tahap 1: lint ----------
+  lint:
+    name: Lint (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ matrix.service }}/package-lock.json
+      - run: npm ci
+        working-directory: ${{ matrix.service }}
+      - run: npm run lint
+        working-directory: ${{ matrix.service }}
+
+  # ---------- CI tahap 2: build frontend + cek sintaks backend ----------
+  build-verify:
+    name: Build & verifikasi
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - run: find backend/src -type f -name "*.js" | xargs -n1 node --check
+
+  # ---------- CI tahap 3: uji deploy ke cluster Kubernetes sementara (kind) ----------
+  k8s-smoke-test:
+    name: Uji deploy di Kubernetes (kind)
+    needs: build-verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image lokal
+        run: |
+          docker build -t ${REGISTRY_USER}/spendwise-db:ci database
+          docker build -t ${REGISTRY_USER}/spendwise-backend:ci backend
+          docker build -t ${REGISTRY_USER}/spendwise-frontend:ci frontend
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: spendwise-ci
+      - name: Muat image ke kind lalu deploy
+        run: |
+          for s in db backend frontend; do kind load docker-image ${REGISTRY_USER}/spendwise-$s:ci --name spendwise-ci; done
+          kubectl apply -f k8s/00-namespace.yaml -f k8s/01-secret.yaml -f k8s/02-database.yaml -f k8s/03-backend.yaml -f k8s/04-frontend.yaml
+          kubectl -n $K8S_NAMESPACE set image statefulset/database mysql=${REGISTRY_USER}/spendwise-db:ci
+          kubectl -n $K8S_NAMESPACE set image deployment/backend backend=${REGISTRY_USER}/spendwise-backend:ci
+          kubectl -n $K8S_NAMESPACE set image deployment/frontend frontend=${REGISTRY_USER}/spendwise-frontend:ci
+          kubectl -n $K8S_NAMESPACE rollout status statefulset/database --timeout=300s
+          kubectl -n $K8S_NAMESPACE rollout status deployment/backend --timeout=300s
+          kubectl -n $K8S_NAMESPACE rollout status deployment/frontend --timeout=300s
+      - name: Smoke test lewat service frontend
+        run: |
+          kubectl -n $K8S_NAMESPACE port-forward svc/frontend 8080:80 &
+          sleep 5
+          curl -fsS http://localhost:8080/api/health
+          curl -fsS http://localhost:8080/api/categories > /dev/null
+      - name: Debug bila gagal
+        if: failure()
+        run: |
+          kubectl -n $K8S_NAMESPACE get pods -o wide
+          kubectl -n $K8S_NAMESPACE describe pods | tail -80
+          kubectl -n $K8S_NAMESPACE logs deploy/backend --tail=50 || true
+
+  # ---------- CD tahap 1: build & push image (hanya push ke main) ----------
+  publish:
+    name: Publish image ke Docker Hub
+    needs: k8s-smoke-test
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { name: spendwise-db,       context: database }
+          - { name: spendwise-backend,  context: backend }
+          - { name: spendwise-frontend, context: frontend }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY_USER }}/${{ matrix.name }}:latest
+            ${{ env.REGISTRY_USER }}/${{ matrix.name }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # ---------- CD tahap 2: rolling update ke cluster ----------
+  # Berjalan di self-hosted runner yang terpasang di komputer yang menjalankan cluster
+  # (Minikube/Docker Desktop tidak dapat dijangkau runner milik GitHub).
+  # Aktifkan dengan membuat repository variable ENABLE_CD = true.
+  deploy:
+    name: Deploy ke Kubernetes (rolling update)
+    needs: publish
+    if: vars.ENABLE_CD == 'true'
+    runs-on: [self-hosted, k8s]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Terapkan manifest
+        run: kubectl apply -k k8s/
+      - name: Update image ke commit ini
+        run: |
+          kubectl -n $K8S_NAMESPACE set image deployment/backend  backend=${REGISTRY_USER}/spendwise-backend:${{ github.sha }}
+          kubectl -n $K8S_NAMESPACE set image deployment/frontend frontend=${REGISTRY_USER}/spendwise-frontend:${{ github.sha }}
+      - name: Tunggu rollout selesai
+        run: |
+          kubectl -n $K8S_NAMESPACE rollout status deployment/backend  --timeout=300s
+          kubectl -n $K8S_NAMESPACE rollout status deployment/frontend --timeout=300s
+      - name: Rollback otomatis bila gagal
+        if: failure()
+        run: |
+          kubectl -n $K8S_NAMESPACE rollout undo deployment/backend || true
+          kubectl -n $K8S_NAMESPACE rollout undo deployment/frontend || true
+      - name: Ringkasan
+        if: always()
+        run: |
+          kubectl -n $K8S_NAMESPACE get deploy,hpa,pods -o wide | tee -a "$GITHUB_STEP_SUMMARY"
