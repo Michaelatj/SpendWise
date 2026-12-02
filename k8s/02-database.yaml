@@ -1,0 +1,81 @@
+# Tier data: MySQL dijalankan SATU replika (database relasional tidak boleh direplikasi
+# begitu saja tanpa mekanisme replikasi MySQL). Data disimpan pada PersistentVolumeClaim.
+apiVersion: v1
+kind: Service
+metadata:
+  name: database            # nama ini dipakai backend: DB_HOST=database (sama seperti Docker Compose)
+  namespace: spendwise
+  labels:
+    app: database
+spec:
+  clusterIP: None           # headless service untuk StatefulSet
+  selector:
+    app: database
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: 3306
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: database
+  namespace: spendwise
+  labels:
+    app: database
+spec:
+  serviceName: database
+  replicas: 1
+  selector:
+    matchLabels:
+      app: database
+  template:
+    metadata:
+      labels:
+        app: database
+    spec:
+      containers:
+        - name: mysql
+          image: michaelandreastj/spendwise-db:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: { secretKeyRef: { name: spendwise-db-secret, key: DB_ROOT_PASSWORD } }
+            - name: MYSQL_DATABASE
+              valueFrom: { secretKeyRef: { name: spendwise-db-secret, key: DB_NAME } }
+            - name: MYSQL_USER
+              valueFrom: { secretKeyRef: { name: spendwise-db-secret, key: DB_USER } }
+            - name: MYSQL_PASSWORD
+              valueFrom: { secretKeyRef: { name: spendwise-db-secret, key: DB_PASSWORD } }
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/mysql
+              subPath: mysql      # menghindari error "lost+found" pada root volume baru
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -u root -p$MYSQL_ROOT_PASSWORD"]
+            initialDelaySeconds: 15
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -u root -p$MYSQL_ROOT_PASSWORD"]
+            initialDelaySeconds: 60
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits:   { cpu: 500m, memory: 512Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: db-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

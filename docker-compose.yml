@@ -1,4 +1,3 @@
-
 services:
   database:
     image: michaelandreastj/spendwise-db:${IMAGE_TAG:-latest}

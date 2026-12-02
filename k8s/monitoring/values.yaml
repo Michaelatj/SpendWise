@@ -1,0 +1,22 @@
+# Values untuk chart kube-prometheus-stack (Prometheus + Grafana + kube-state-metrics + node-exporter).
+grafana:
+  adminPassword: spendwise123
+  service:
+    type: NodePort
+    nodePort: 30300
+  defaultDashboardsTimezone: Asia/Jakarta
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30900
+  prometheusSpec:
+    retention: 2d
+    resources:
+      requests: { cpu: 100m, memory: 400Mi }
+alertmanager:
+  enabled: false
+# Komponen control-plane tidak dapat di-scrape pada Minikube/kind/Docker Desktop, dimatikan agar tidak menimbulkan alert palsu.
+kubeEtcd: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeProxy: { enabled: false }
