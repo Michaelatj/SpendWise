@@ -138,7 +138,7 @@ const Dashboard = () => {
       <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
         <div className="border-b border-gray-100 px-6 py-5">
           <h2 className="text-lg font-semibold text-gray-900">
-            Transaksi Terbaru
+            Transaksi Terbaru nih
           </h2>
           <p className="mt-1 text-sm text-gray-500">
             Lima pengeluaran terakhir yang tercatat.

@@ -1,13 +1,12 @@
 # Beban bergelombang untuk demo HPA: naik, turun, naik lagi.
 $phases = @(
-  @("Baseline (sepi)",           0,  60),
-  @("Naik bertahap",             2,  60),
-  @("Ramai",                     6,  90),
-  @("PUNCAK (jam sibuk)",       10, 120),
-  @("Turun",                     3,  90),
-  @("Sepi",                      0, 120),
-  @("Gelombang kedua (singkat)", 8,  90),
-  @("Sepi kembali",              0, 120)
+  @("Naik bertahap",             2,  30),
+  @("Ramai",                     4,  30),
+  @("PUNCAK (jam sibuk)",       6, 60),
+  @("Turun",                     3,  30),
+  @("Sepi",                      2, 30),
+  @("Gelombang kedua (singkat)", 1,  30),
+  @("Sepi kembali",              0, 30)
 )
 kubectl apply -f k8s/loadtest/loadtest.yaml | Out-Null
 foreach ($p in $phases) {
